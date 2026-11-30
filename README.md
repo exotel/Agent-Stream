@@ -20,8 +20,10 @@ Full picker: [`integrations/agents/README.md`](integrations/agents/README.md)
 
 | Type | Examples |
 |------|----------|
-| Speech-to-speech | GPT Realtime, Gemini Live, Gemini Live + Pipecat, Grok Voice |
+| Speech-to-speech | GPT Realtime, Gemini Live, Gemini Live + Pipecat, Amazon Nova Sonic + Pipecat, Grok Voice, Cartesia Line |
 | Pipelines | Deepgram / AssemblyAI / Sarvam / Speechmatics × GPT or Gemini × Cartesia / ElevenLabs / Grok TTS / OpenAI TTS |
+
+Enterprise LLM hosting: the GPT pipelines can call **Azure OpenAI** and the Gemini pipelines **Gemini on Vertex AI**. See [Azure OpenAI](integrations/agents/README.md#azure-openai) and [Gemini on Vertex AI](integrations/agents/README.md#gemini-on-vertex-ai).
 
 ## Quick start (OpenAI — still works from repo root)
 
@@ -55,13 +57,21 @@ shared/                 # place_connect_call.py + Exotel env example
 docs/                   # Connect API + WSS protocol
 integrations/<provider>/  # self-contained bridge + README + deps
 integrations/agents/      # Voice AI stack recipes (S2S + STT/LLM/TTS)
+ci/ + .github/workflows/  # pull request checks
 ```
 
 ## Prerequisites
 
-- Python 3.8+ (and Node 18+ for Gemini Live)
+- Python 3.10+ (CI uses 3.12; on 3.13+ the recipes' `requirements.txt` installs `audioop-lts`), and Node 18+ for the Node.js Gemini Live bridge
 - Exotel account with Voicebot / Connect Voice AI enabled
 - Provider API keys for the integration you run
+
+## Tests and pull request checks
+
+- Offline tests, no network or keys: `pip install pytest httpx fastapi loguru python-dotenv`, then `python -m pytest integrations/agents/_shared/tests -q` from the repo root.
+- Nova Sonic recipe offline test: `cd integrations/agents/nova-sonic-pipecat && pip install -r requirements.txt && python test_offline.py`.
+- Every pull request runs [PR checks](.github/workflows/pr-checks.yml) on the files it changes: merge-conflict markers, JSON / Python / shell syntax, and Python lint errors fail the check; the repo's tests are report only. A branch created before these checks existed needs `main` merged in first.
+- Adding a recipe: see [`integrations/agents/CONTRIBUTING.md`](integrations/agents/CONTRIBUTING.md).
 
 ## License
 

@@ -74,7 +74,7 @@ The Gemini pipeline recipes call the Gemini API with `GOOGLE_API_KEY`. To call G
 
 Credentials come from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials): `gcloud auth application-default login` locally, or a service account (`GOOGLE_APPLICATION_CREDENTIALS`, or the one attached to the VM). The account needs the `roles/aiplatform.user` role, and the project needs the Vertex AI API (`aiplatform.googleapis.com`) enabled. If your data must stay in a region, set that region rather than `global`.
 
-Offline tests (no network, no credentials): `pip install pytest httpx`, then `python -m pytest integrations/agents/_shared/tests -q` from the repo root.
+Offline tests for the OpenAI / Azure OpenAI and Gemini / Vertex AI paths (no network, no credentials): `pip install pytest httpx fastapi loguru python-dotenv`, then `python -m pytest integrations/agents/_shared/tests -q` from the repo root.
 
 ## Quick test (any recipe)
 
