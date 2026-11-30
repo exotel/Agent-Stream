@@ -49,7 +49,7 @@ class FakeNova(FrameProcessor):
 
 
 @bot.app.websocket("/test")
-async def test_ws(websocket: WebSocket):
+async def fake_call_ws(websocket: WebSocket):
     await websocket.accept()
     await bot.run_call(websocket, FakeNova())
 
