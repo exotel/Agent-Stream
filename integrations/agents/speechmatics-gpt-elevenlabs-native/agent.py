@@ -76,7 +76,12 @@ async def stt_speechmatics_batch(pcm: bytes, sample_rate: int) -> str:
         create.raise_for_status()
         job_id = create.json()["id"]
 
+        deadline = asyncio.get_running_loop().time() + float(
+            os.getenv("SPEECHMATICS_TIMEOUT_S", "30")
+        )
         while True:
+            if asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError(f"Speechmatics job {job_id} not done in time")
             st = await client.get(
                 f"{base}/{job_id}",
                 headers={"Authorization": f"Bearer {key}"},
@@ -86,8 +91,8 @@ async def stt_speechmatics_batch(pcm: bytes, sample_rate: int) -> str:
             status = (body.get("job") or body).get("status")
             if status == "done":
                 break
-            if status == "rejected":
-                raise RuntimeError(f"Speechmatics job rejected: {body}")
+            if status in ("rejected", "deleted", "expired"):
+                raise RuntimeError(f"Speechmatics job {status}: {body}")
             await asyncio.sleep(0.5)
 
         tr = await client.get(

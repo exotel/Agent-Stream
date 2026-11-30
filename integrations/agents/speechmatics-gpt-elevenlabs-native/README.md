@@ -26,6 +26,7 @@ This bot
 | `SPEECHMATICS_LANGUAGE` | No | Default `en` |
 | `SPEECHMATICS_MODEL` | No | Operating point, default `enhanced` |
 | `SPEECHMATICS_BATCH_URL` | No | Default `https://asr.api.speechmatics.com/v2/jobs` |
+| `SPEECHMATICS_TIMEOUT_S` | No | Give up on a job after this many seconds (default `30`) |
 | `OPENAI_API_KEY` | Yes | Chat Completions |
 | `OPENAI_MODEL` | No | Default `gpt-4.1-mini` |
 | `ELEVENLABS_API_KEY` | Yes | TTS HTTP API |
