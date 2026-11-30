@@ -9,6 +9,7 @@ Pipecat handles the AgentStream events, resampling (Nova speaks at 24 kHz),
 barge-in (`clear`) and Nova's ~8-minute connection limit (session continuation).
 """
 
+import asyncio
 import json
 import os
 import subprocess
@@ -37,7 +38,8 @@ load_dotenv(override=True)
 
 HERE = Path(__file__).parent
 SUPPORTED_RATES = (8000, 16000, 24000)
-DEFAULT_RATE = int(os.getenv("EXOTEL_SAMPLE_RATE", "16000"))
+# Exotel streams 8 kHz unless the StreamUrl carries ?sample-rate=.
+DEFAULT_RATE = int(os.getenv("EXOTEL_SAMPLE_RATE", "8000"))
 
 
 def system_prompt() -> str:
@@ -80,7 +82,11 @@ def build_llm() -> AWSNovaSonicLLMService:
 
 
 def sample_rate_of(websocket: WebSocket) -> int:
-    rate = int(websocket.query_params.get("sample-rate", DEFAULT_RATE))
+    raw = websocket.query_params.get("sample-rate", DEFAULT_RATE)
+    try:
+        rate = int(raw)
+    except ValueError:
+        raise ValueError(f"sample-rate {raw!r} is not a number") from None
     if rate not in SUPPORTED_RATES:
         raise ValueError(f"sample-rate {rate} not in {SUPPORTED_RATES}")
     return rate
@@ -141,7 +147,20 @@ app = FastAPI()
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
     await websocket.accept()
-    await run_call(websocket, build_llm())
+    try:
+        sample_rate_of(websocket)
+    except ValueError as e:
+        logger.error(f"rejecting stream: {e}")
+        await websocket.close(code=1008)
+        return
+    try:
+        # aws CLI lookup is blocking; keep it off the event loop so other calls are not stalled.
+        llm = await asyncio.to_thread(build_llm)
+    except Exception as e:
+        logger.error(f"cannot start Nova Sonic (AWS credentials?): {type(e).__name__}: {e}")
+        await websocket.close(code=1011)
+        return
+    await run_call(websocket, llm)
 
 
 @app.get("/health")

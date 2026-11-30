@@ -64,7 +64,7 @@ See [docs/CONNECT_VOICE_AI.md](../../../docs/CONNECT_VOICE_AI.md).
 | `NOVA_VOICE` | `matthew` | Voice ID; pick one that matches the caller's language |
 | `NOVA_ENDPOINTING` | `MEDIUM` | `LOW` / `MEDIUM` / `HIGH`: how quickly Nova decides the caller has finished |
 | `SYSTEM_PROMPT` | `system_prompt.md` | Agent instructions |
-| `EXOTEL_SAMPLE_RATE` | `16000` | Used only if the StreamUrl has no `?sample-rate=` |
+| `EXOTEL_SAMPLE_RATE` | `8000` | Used only if the StreamUrl has no `?sample-rate=` (Exotel then streams 8 kHz) |
 | `SERVER_HOST` / `SERVER_PORT` | `0.0.0.0` / `8765` | Listen address |
 
 ## Troubleshooting
