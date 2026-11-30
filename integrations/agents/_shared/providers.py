@@ -199,13 +199,13 @@ async def tts_cartesia(text: str, sample_rate: int) -> bytes:
             "https://api.cartesia.ai/tts/bytes",
             headers={
                 "X-API-Key": key,
-                "Cartesia-Version": "2024-06-10",
+                "Cartesia-Version": "2026-08-14",
                 "Content-Type": "application/json",
             },
             json={
                 "model_id": model,
                 "transcript": text,
-                "voice": {"mode": "id", "id": voice},
+                "voice": {"id": voice},
                 "output_format": {
                     "container": "raw",
                     "encoding": "pcm_s16le",
