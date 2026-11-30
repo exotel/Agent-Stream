@@ -10,8 +10,9 @@ import asyncio
 import argparse
 import threading
 import time
+import audioop
 from datetime import datetime
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 from dataclasses import dataclass, field
 from queue import Queue, Empty
 
@@ -143,6 +144,10 @@ EXOTEL_BIT_DEPTH = 16
 EXOTEL_CHANNELS = 1
 BYTES_PER_SAMPLE = EXOTEL_BIT_DEPTH // 8
 
+# ElevenLabs ConvAI commonly negotiates pcm_16000. Exotel AgentStream is 8 kHz.
+# Passthrough without resample plays 16 kHz as 8 kHz → slow/deep "ghost" voice.
+ELEVENLABS_DEFAULT_PCM_RATE = 16000
+
 CHUNK_ALIGNMENT = 320
 MIN_CHUNK_SIZE = 3200
 MAX_CHUNK_SIZE = 102400
@@ -150,6 +155,42 @@ DEFAULT_CHUNK_SIZE = 6400
 DEFAULT_URL_AGENT_ID_FALLBACK = os.getenv(
     "DEFAULT_URL_AGENT_ID_FALLBACK", os.getenv("ELEVENLABS_AGENT_ID", "")
 )
+
+
+def parse_elevenlabs_pcm_rate(
+    fmt: Optional[str], default: int = ELEVENLABS_DEFAULT_PCM_RATE
+) -> int:
+    """Parse ``pcm_16000`` / ``ulaw_8000`` style format strings → Hz."""
+    if not fmt:
+        return default
+    token = str(fmt).strip().lower().replace("-", "_")
+    if "_" not in token:
+        return default
+    try:
+        return int(token.split("_", 1)[1])
+    except ValueError:
+        return default
+
+
+def resample_pcm16le(pcm: bytes, from_rate: int, to_rate: int) -> bytes:
+    """Resample 16-bit little-endian mono PCM between sample rates."""
+    if not pcm or from_rate == to_rate:
+        return pcm
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    if not pcm:
+        return pcm
+    converted, _ = audioop.ratecv(pcm, 2, 1, from_rate, to_rate, None)
+    return converted
+
+
+def convert_b64_pcm_rate(
+    audio_b64: str, from_rate: int, to_rate: int
+) -> Tuple[str, int]:
+    """Base64 PCM16 → resample → base64. Returns (b64, output_byte_len)."""
+    pcm = base64.b64decode(audio_b64)
+    out = resample_pcm16le(pcm, from_rate, to_rate)
+    return base64.b64encode(out).decode("ascii"), len(out)
 
 
 @dataclass
@@ -412,6 +453,9 @@ class ConversationBridge:
 
         self.user_audio_buffer = AudioBuffer()
         self.agent_audio_buffer = AudioBuffer(chunk_size=config.chunk_size)
+        # Half-duplex: suppress mic→EL while agent audio is playing (stops parrot/echo).
+        self.agent_speaking = False
+        self._agent_speak_idle_polls = 0
 
         self.outbound_sequence = 0
         self.outbound_chunk = 0
@@ -434,6 +478,10 @@ class ConversationBridge:
         self.metadata = metadata
         self.active = True
         self.start_time = time.time()
+        # Prefer AgentStream start.media_format.sample_rate over hard-coded 8 kHz
+        rate = int(getattr(metadata, "sample_rate", None) or EXOTEL_SAMPLE_RATE)
+        self.exotel_sample_rate = rate if rate in (8000, 16000, 24000) else EXOTEL_SAMPLE_RATE
+        self._first_audio_logged = False
 
         self.call_logger = CallLogger(
             call_sid=metadata.call_sid, stream_sid=metadata.stream_sid
@@ -444,6 +492,9 @@ class ConversationBridge:
         self.call_logger.log_exotel(f"Account SID: {metadata.account_sid}")
         self.call_logger.log_exotel(
             f"Encoding: {metadata.encoding}, Sample Rate: {metadata.sample_rate}, Bit Rate: {metadata.bit_rate}"
+        )
+        self.call_logger.log_exotel(
+            f"Bridge Exotel playback rate: {self.exotel_sample_rate} Hz"
         )
         if metadata.custom_parameters:
             self.call_logger.log_exotel(
@@ -456,6 +507,8 @@ class ConversationBridge:
 
         self.user_audio_buffer = AudioBuffer()
         self.agent_audio_buffer = AudioBuffer(chunk_size=self.config.chunk_size)
+        self.agent_speaking = False
+        self._agent_speak_idle_polls = 0
 
         self.bg_mixer = None
         if self.config.bg_sound_file and os.path.isfile(self.config.bg_sound_file):
@@ -542,13 +595,24 @@ class ConversationBridge:
             # Format per ElevenLabs docs: dynamic_variables at top level
             conversation_initiation_data = {
                 "dynamic_variables": dynamic_vars,
-                # Optional: Add conversation_config_override here if needed
-                # "conversation_config_override": {
-                #     "agent": {
-                #         "first_message": "Hello! I see you're calling from {{caller_number}}.",
-                #         "language": "en"
-                #     }
-                # }
+                # Prevent parrot/echo replies; keep first turn short.
+                "conversation_config_override": {
+                    "agent": {
+                        "prompt": {
+                            "prompt": (
+                                "You are a helpful Exotel Agent Stream phone assistant. "
+                                "Never repeat or parrot the caller's words back to them. "
+                                "Never say 'you said' or read their sentence back. "
+                                "Answer briefly with new information only. "
+                                "If unclear, ask one short clarifying question."
+                            )
+                        },
+                        "first_message": (
+                            "Hi! Welcome to the Exotel Agent Stream demo. "
+                            "How can I help you today?"
+                        ),
+                    }
+                },
             }
             logger.info(f"Passing dynamic variables to agent: {dynamic_vars}")
             if self.call_logger:
@@ -579,27 +643,42 @@ class ConversationBridge:
         self._close_exotel_stream()
 
     async def _send_audio_to_elevenlabs(self):
-        """Pass base64 audio directly from Exotel to ElevenLabs (no conversion)."""
+        """Forward Exotel PCM to ElevenLabs, resampling to the negotiated input rate."""
+        exotel_hz = getattr(self, "exotel_sample_rate", EXOTEL_SAMPLE_RATE)
         elevenlabs_logger.info(
-            "Starting audio passthrough (Exotel -> ElevenLabs) [NO CONVERSION]"
+            f"Starting audio forwarder (Exotel {exotel_hz} Hz -> ElevenLabs, with resample)"
         )
         chunks_sent = 0
 
         while self.active and self.elevenlabs and self.elevenlabs.connected:
+            # Half-duplex: do not feed caller audio into EL while the agent is talking.
+            if self.agent_speaking:
+                _ = self.user_audio_buffer.get(timeout=0.05)  # drain / drop
+                await asyncio.sleep(0.01)
+                continue
+
             audio_base64 = self.user_audio_buffer.get(timeout=0.05)
 
             if audio_base64:
+                el_rate = parse_elevenlabs_pcm_rate(
+                    self.elevenlabs.audio_format_in, ELEVENLABS_DEFAULT_PCM_RATE
+                )
+                if el_rate != exotel_hz:
+                    audio_base64, _ = convert_b64_pcm_rate(
+                        audio_base64, exotel_hz, el_rate
+                    )
                 await self.elevenlabs.send_audio(audio_base64)
                 chunks_sent += 1
 
                 if chunks_sent == 1:
                     elevenlabs_logger.info(
-                        f">>> SEND - First user audio chunk sent to ElevenLabs (passthrough)"
+                        f">>> SEND - First user audio chunk to ElevenLabs "
+                        f"({exotel_hz}→{el_rate} Hz)"
                     )
 
             await asyncio.sleep(0.01)
 
-        elevenlabs_logger.info(f"Audio passthrough stopped (sent {chunks_sent} chunks)")
+        elevenlabs_logger.info(f"Audio forwarder stopped (sent {chunks_sent} chunks)")
 
     async def _receive_from_elevenlabs(self):
         elevenlabs_logger.info("Starting receiver thread (ElevenLabs -> Bridge)")
@@ -651,6 +730,18 @@ class ConversationBridge:
             elevenlabs_logger.info(
                 f"    User Input Audio Format: {self.elevenlabs.audio_format_in}"
             )
+            out_hz = parse_elevenlabs_pcm_rate(self.elevenlabs.audio_format_out)
+            in_hz = parse_elevenlabs_pcm_rate(self.elevenlabs.audio_format_in)
+            exotel_hz = getattr(self, "exotel_sample_rate", EXOTEL_SAMPLE_RATE)
+            if out_hz != exotel_hz or in_hz != exotel_hz:
+                elevenlabs_logger.info(
+                    f"    Resampling enabled: Exotel {exotel_hz} Hz ↔ "
+                    f"EL in {in_hz} Hz / out {out_hz} Hz"
+                )
+            if out_hz not in (8000, None) and exotel_hz == 8000:
+                elevenlabs_logger.info(
+                    "    Tip: set agent output to pcm_8000 in ElevenLabs to skip resample"
+                )
             elevenlabs_logger.debug(f"    Full event: {json.dumps(event, indent=2)}")
             if self.call_logger:
                 self.call_logger.log_elevenlabs(
@@ -665,10 +756,24 @@ class ConversationBridge:
             audio_base64 = audio_event.get("audio_base_64")
             event_id = audio_event.get("event_id")
             if audio_base64:
-                elevenlabs_logger.debug(
-                    f"    Audio chunk received (event_id: {event_id}, {len(audio_base64)} b64 chars)"
+                # ElevenLabs output is often pcm_16000; Exotel needs AgentStream rate.
+                exotel_hz = getattr(self, "exotel_sample_rate", EXOTEL_SAMPLE_RATE)
+                el_rate = parse_elevenlabs_pcm_rate(
+                    self.elevenlabs.audio_format_out, ELEVENLABS_DEFAULT_PCM_RATE
                 )
-                # Pass base64 directly to buffer (no conversion needed - agent uses same format as Exotel)
+                if el_rate != exotel_hz:
+                    audio_base64, out_len = convert_b64_pcm_rate(
+                        audio_base64, el_rate, exotel_hz
+                    )
+                    elevenlabs_logger.debug(
+                        f"    Audio chunk resampled {el_rate}→{exotel_hz} "
+                        f"(event_id: {event_id}, {out_len} bytes)"
+                    )
+                else:
+                    elevenlabs_logger.debug(
+                        f"    Audio chunk received (event_id: {event_id}, "
+                        f"{len(audio_base64)} b64 chars)"
+                    )
                 self.agent_audio_buffer.put(audio_base64)
 
         elif msg_type == "agent_response":
@@ -702,6 +807,7 @@ class ConversationBridge:
             if self.call_logger:
                 self.call_logger.log_elevenlabs("User interrupted agent")
             self.agent_audio_buffer.clear()
+            self.agent_speaking = False
             self._send_clear_to_exotel()
 
         elif msg_type == "agent_response_correction":
@@ -787,6 +893,9 @@ class ConversationBridge:
         """Send a media event to the Exotel WebSocket."""
         elapsed_ms = int((time.time() - self.start_time) * 1000)
         self.outbound_sequence += 1
+        if not getattr(self, "_first_audio_logged", False):
+            self._first_audio_logged = True
+            exotel_logger.info(f"first_audio_ms={elapsed_ms} stream={self.stream_sid}")
 
         message = json.dumps(
             {
@@ -802,63 +911,97 @@ class ConversationBridge:
         self.exotel_ws.send(message)
 
     def _playback_agent_audio(self):
-        """Stream audio to Exotel, mixing agent speech with background sound."""
+        """Stream audio to Exotel in ~100ms frames (Exotel AgentStream sweet spot).
+
+        ElevenLabs often delivers multi-second PCM blobs. Sending those whole
+        caused only ~15 oversized frames to reach the phone before hangup, so
+        the greeting sounded cut off and follow-up replies never played.
+        """
         exotel_logger.info(
             "Starting agent audio playback (with background sound mixing)"
         )
 
-        BYTES_PER_SECOND = 16000  # 8kHz * 2 bytes per sample
+        exotel_hz = getattr(self, "exotel_sample_rate", EXOTEL_SAMPLE_RATE)
+        BYTES_PER_SECOND = exotel_hz * 2  # 16-bit mono
+        # ~100ms frames, 320-byte aligned (same as shared wss_server.send_pcm)
+        frame_bytes = max(320, int(exotel_hz * 0.1) * 2)
+        frame_bytes = max(320, (frame_bytes // CHUNK_ALIGNMENT) * CHUNK_ALIGNMENT)
+        frame_sec = (frame_bytes / 2) / max(exotel_hz, 1)
         BG_CHUNK_DURATION_S = 0.02  # 20ms
-        BG_CHUNK_BYTES = int(BYTES_PER_SECOND * BG_CHUNK_DURATION_S)  # 320 bytes
+        BG_CHUNK_BYTES = int(BYTES_PER_SECOND * BG_CHUNK_DURATION_S)
 
         # Use a shorter poll timeout when background sound is active so we
         # keep sending ambient audio even while the agent is silent.
-        poll_timeout = BG_CHUNK_DURATION_S if self.bg_mixer else 0.1
+        poll_timeout = BG_CHUNK_DURATION_S if self.bg_mixer else 0.05
+        pending = bytearray()
+
+        def _emit_frame(frame: bytes) -> None:
+            payload = frame
+            if self.bg_mixer:
+                bg_bytes = self.bg_mixer.get_chunk(len(payload))
+                payload = mix_audio(payload, bg_bytes, self.bg_mixer.volume)
+            self.outbound_chunk += 1
+            b64 = base64.b64encode(payload).decode()
+            self._send_media_to_exotel(b64)
+            if self.outbound_chunk <= 5 or self.outbound_chunk % 50 == 0:
+                exotel_logger.info(
+                    f">>> SEND [media] chunk={self.outbound_chunk}, "
+                    f"{len(b64)} b64 chars ({len(payload)} bytes)"
+                )
+            time.sleep(frame_sec * 0.9)
 
         while self.active and self.exotel_ws:
             audio_base64 = self.agent_audio_buffer.get(timeout=poll_timeout)
 
             if audio_base64:
                 try:
-                    self.outbound_chunk += 1
-
-                    if self.bg_mixer:
-                        agent_bytes = base64.b64decode(audio_base64)
-                        bg_bytes = self.bg_mixer.get_chunk(len(agent_bytes))
-                        mixed = mix_audio(agent_bytes, bg_bytes, self.bg_mixer.volume)
-                        audio_base64 = base64.b64encode(mixed).decode()
-
-                    self._send_media_to_exotel(audio_base64)
-
-                    if self.outbound_chunk <= 5 or self.outbound_chunk % 20 == 0:
-                        exotel_logger.info(
-                            f">>> SEND [media] chunk={self.outbound_chunk}, "
-                            f"{len(audio_base64)} b64 chars"
-                        )
-
-                    approx_bytes = len(audio_base64) * 3 // 4
-                    chunk_duration = approx_bytes / BYTES_PER_SECOND
-                    time.sleep(chunk_duration * 0.9)
-
+                    self.agent_speaking = True
+                    self._agent_speak_idle_polls = 0
+                    pending.extend(base64.b64decode(audio_base64))
+                    while len(pending) >= frame_bytes:
+                        frame = bytes(pending[:frame_bytes])
+                        del pending[:frame_bytes]
+                        _emit_frame(frame)
                 except Exception as e:
                     exotel_logger.error(f"Error sending audio to Exotel: {e}")
 
-            elif self.bg_mixer and self.bg_mixer.enabled and self.bg_mixer.volume > 0:
-                # Agent is silent -- keep the ambient sound playing
+            elif pending and len(pending) >= 2:
+                # Flush a short tail when the agent goes silent briefly.
                 try:
-                    bg_bytes = self.bg_mixer.get_chunk(BG_CHUNK_BYTES)
-                    # Apply volume (bg_bytes is raw PCM, scale each sample)
-                    samples = array.array("h")
-                    samples.frombytes(bg_bytes)
-                    vol = self.bg_mixer.volume
-                    scaled = array.array(
-                        "h",
-                        [max(-32768, min(32767, int(s * vol))) for s in samples],
-                    )
-                    bg_base64 = base64.b64encode(scaled.tobytes()).decode()
-                    self._send_media_to_exotel(bg_base64)
+                    self.agent_speaking = True
+                    self._agent_speak_idle_polls = 0
+                    frame = bytes(pending)
+                    pending.clear()
+                    if len(frame) % 2:
+                        frame = frame[:-1]
+                    if len(frame) % CHUNK_ALIGNMENT:
+                        pad = CHUNK_ALIGNMENT - (len(frame) % CHUNK_ALIGNMENT)
+                        frame = frame + (b"\x00" * pad)
+                    _emit_frame(frame)
                 except Exception as e:
-                    exotel_logger.error(f"Error sending background audio: {e}")
+                    exotel_logger.error(f"Error flushing audio to Exotel: {e}")
+
+            else:
+                # No agent audio — after a short idle, open the mic path again.
+                self._agent_speak_idle_polls += 1
+                if self._agent_speak_idle_polls >= 10:  # ~0.5s with 50ms polls
+                    self.agent_speaking = False
+                if self.bg_mixer and self.bg_mixer.enabled and self.bg_mixer.volume > 0:
+                    # Agent is silent -- keep the ambient sound playing
+                    try:
+                        bg_bytes = self.bg_mixer.get_chunk(BG_CHUNK_BYTES)
+                        # Apply volume (bg_bytes is raw PCM, scale each sample)
+                        samples = array.array("h")
+                        samples.frombytes(bg_bytes)
+                        vol = self.bg_mixer.volume
+                        scaled = array.array(
+                            "h",
+                            [max(-32768, min(32767, int(s * vol))) for s in samples],
+                        )
+                        bg_base64 = base64.b64encode(scaled.tobytes()).decode()
+                        self._send_media_to_exotel(bg_base64)
+                    except Exception as e:
+                        exotel_logger.error(f"Error sending background audio: {e}")
 
         exotel_logger.info(
             f"Agent audio playback stopped (sent {self.outbound_chunk} chunks)"
@@ -867,9 +1010,8 @@ class ConversationBridge:
     def process_exotel_audio(
         self, payload: str, chunk: int = None, timestamp: str = None
     ):
-        """Pass base64 audio directly to the buffer (no conversion)."""
+        """Queue Exotel media payload (base64 PCM16 @ AgentStream rate, typically 8 kHz)."""
         if self.active and payload:
-            # Pass base64 directly - no decoding needed since agent uses same format
             self.user_audio_buffer.put(payload)
 
     def process_dtmf(self, digit: str, duration: int = None):
@@ -1088,6 +1230,7 @@ def _handle_exotel_stream(ws, agent_id_override: Optional[str] = None):
                 exotel_logger.info(f"    Clear event received")
                 if bridge:
                     bridge.agent_audio_buffer.clear()
+                    bridge.agent_speaking = False
 
             elif event_type == "stop":
                 stop_data = data.get("stop", {})

@@ -4,6 +4,8 @@ Programmatically place a call and stream bidirectional audio to your bot’s Web
 
 **Docs:** [Connect Voice AI API](https://docs.exotel.com/exotel-agentstream/connect-voice-ai-api)
 
+**OpenAPI:** [docs/openapi/exotel-connect-voice-ai.yaml](openapi/exotel-connect-voice-ai.yaml) — import into [Swagger Editor](https://editor.swagger.io/) for Try-it / codegen. See [openapi/README.md](openapi/README.md).
+
 ## Flow
 
 1. Start an integration bridge (see [integrations/](../integrations/)).
@@ -71,10 +73,15 @@ cp shared/env.exotel.example .env.exotel   # fill in values
 set -a && source .env.exotel && set +a
 
 # Point StreamUrl at whichever integration you started
+# ElevenLabs:  wss://HOST/v1/convai/conversation/exotel
+# OpenAI:      wss://HOST/?sample-rate=8000
+# Sarvam:      wss://HOST/ws?sample-rate=8000
 python shared/place_connect_call.py \
   --to +91XXXXXXXXXX \
   --stream-url "wss://YOUR_PUBLIC_HOST/?sample-rate=8000"
 ```
+
+Provider 3-step guides: [ElevenLabs](../integrations/elevenlabs/README.md), [OpenAI Realtime](../integrations/openai-realtime/README.md), [Sarvam](../integrations/sarvam/README.md). Drafts for docs.exotel.com: [docs/exotel-developer/](exotel-developer/).
 
 ## Notes
 
