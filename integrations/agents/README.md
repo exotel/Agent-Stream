@@ -50,6 +50,18 @@ Phone ←→ Exotel AgentStream ←WSS→ FastAPI bot ←→ Voice AI (S2S or ST
 | [`../../docs/CONNECT_VOICE_AI.md`](../../docs/CONNECT_VOICE_AI.md) | API reference |
 | [`../../docs/AGENTSTREAM_WSS_PROTOCOL.md`](../../docs/AGENTSTREAM_WSS_PROTOCOL.md) | WSS events / sample rates |
 
+## Azure OpenAI
+
+The GPT pipeline recipes call OpenAI with `OPENAI_API_KEY`. To call your Azure OpenAI deployment instead, set:
+
+| Variable | Value |
+|----------|-------|
+| `AZURE_OPENAI_ENDPOINT` | `https://YOUR-RESOURCE.openai.azure.com` |
+| `AZURE_OPENAI_API_KEY` | Key from the resource's Keys and Endpoint page |
+| `AZURE_OPENAI_DEPLOYMENT` | Your deployment name (falls back to `OPENAI_MODEL`) |
+
+Requests use the Azure OpenAI [v1 API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) (`/openai/v1/chat/completions`), so no `api-version` is needed. Leave `AZURE_OPENAI_ENDPOINT` empty to keep using OpenAI.
+
 ## Gemini on Vertex AI
 
 The Gemini pipeline recipes call the Gemini API with `GOOGLE_API_KEY`. To call Gemini on Vertex AI instead, set:
