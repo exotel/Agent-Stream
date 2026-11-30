@@ -106,13 +106,21 @@ async def stt_speechmatics(pcm: bytes, sample_rate: int) -> str:
 
 
 async def llm_openai(text: str) -> str:
-    key = os.environ["OPENAI_API_KEY"]
-    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-    system = os.getenv("SYSTEM_PROMPT", "You are a concise helpful phone assistant.")
+    system = os.getenv("SYSTEM_PROMPT") or "You are a concise helpful phone assistant."
+    azure_endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
+    if azure_endpoint:
+        # Azure OpenAI v1 API: no api-version; the deployment name goes in "model".
+        url = azure_endpoint.rstrip("/") + "/openai/v1/chat/completions"
+        headers = {"api-key": os.environ["AZURE_OPENAI_API_KEY"]}
+        model = os.getenv("AZURE_OPENAI_DEPLOYMENT") or os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
+    else:
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"}
+        model = os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
+            url,
+            headers=headers,
             json={
                 "model": model,
                 "messages": [
