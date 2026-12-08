@@ -1,0 +1,60 @@
+# Prometheus alert rules for AFV Serializer. Scrape /metrics with "Authorization: Bearer <ADMIN_TOKEN>".
+groups:
+  - name: afv-serializer
+    rules:
+      - alert: AFVSerializerDown
+        expr: up{job="afv-serializer"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations: {summary: "AFV Serializer {{ $labels.instance }} is down: Exotel calls to Agentforce fail"}
+
+      - alert: AFVHandshakeFailing
+        expr: sum by (instance) (increase(afv_handshakes_total{code!="101"}[5m])) > 0
+        labels: {severity: page}
+        annotations: {summary: "Salesforce rejects AFV handshakes (401 = cert/JWT/To-Address, 404 = feature/URL, 5xx = Salesforce)"}
+
+      - alert: AFVCallErrorRateHigh
+        expr: |
+          sum(increase(afv_calls_total{result="error"}[10m]))
+            / clamp_min(sum(increase(afv_calls_total[10m])), 1) > 0.05
+        for: 5m
+        labels: {severity: page}
+        annotations: {summary: "More than 5% of AFV calls end in error (see afv_calls_total by reason)"}
+
+      - alert: AFVSlowSetup
+        expr: histogram_quantile(0.95, sum by (le) (rate(afv_setup_seconds_bucket[5m]))) > 1.5
+        for: 10m
+        labels: {severity: warn}
+        annotations: {summary: "p95 Exotel start -> AFV ready above 1.5 s: callers hear silence"}
+
+      - alert: AFVNearCapacity
+        expr: afv_active_calls / afv_max_calls > 0.8
+        for: 5m
+        labels: {severity: warn}
+        annotations: {summary: "Instance above 80% of MAX_CONCURRENT_CALLS: scale out"}
+
+      - alert: AFVRejectingCalls
+        expr: sum(increase(afv_exotel_rejected_total{reason="max_calls"}[5m])) > 0
+        labels: {severity: page}
+        annotations: {summary: "Calls rejected because instances are full"}
+
+      - alert: AFVEventLoopLag
+        expr: afv_event_loop_lag_seconds > 0.1
+        for: 5m
+        labels: {severity: warn}
+        annotations: {summary: "Event loop lag > 100 ms: process is CPU-saturated, audio will stutter"}
+
+      - alert: AFVPassthruUnknownCalls
+        expr: sum(increase(afv_passthru_total{result="unknown"}[10m])) > 0
+        labels: {severity: warn}
+        annotations: {summary: "Passthru asked about calls this instance never saw: set OUTCOME_REDIS_URL when running more than one instance"}
+
+      - alert: AFVOutcomeStoreErrors
+        expr: sum(increase(afv_outcome_store_errors_total[5m])) > 0
+        labels: {severity: warn}
+        annotations: {summary: "Redis outcome store failing: handoffs may route to Hangup on other instances"}
+
+      - alert: AFVMalformedFrames
+        expr: sum by (side) (increase(afv_bad_frames_total[10m])) > 50
+        labels: {severity: warn}
+        annotations: {summary: "Peer {{ $labels.side }} sends malformed frames: protocol change?"}

@@ -1,0 +1,8 @@
+.env
+.env.*
+keys/
+logs/
+recordings/
+.venv/
+__pycache__/
+.git/
