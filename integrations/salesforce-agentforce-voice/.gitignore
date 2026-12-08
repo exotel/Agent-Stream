@@ -1,0 +1,14 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+keys/
+*.pem
+*.key
+*.p12
+# runtime
+logs/
+recordings/
+__pycache__/
+.venv/
+.DS_Store

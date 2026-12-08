@@ -1,0 +1,4 @@
+websockets==15.0.1
+PyJWT==2.15.0
+cryptography>=46
+# optional, only for OUTCOME_REDIS_URL (multi-instance): redis>=5

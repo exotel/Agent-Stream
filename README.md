@@ -11,6 +11,7 @@ Sample and production-oriented bridges that connect **Exotel AgentStream** (bidi
 | **Gemini Live** | [`integrations/gemini-live`](integrations/gemini-live/) | Node.js | Google Gemini Live |
 | **Sarvam** | [`integrations/sarvam`](integrations/sarvam/) | Python | Indian languages (STT/TTS) |
 | **Pipecat** | [`integrations/pipecat`](integrations/pipecat/) | Python | Pluggable STT → LLM → TTS ([ExotelFrameSerializer](https://docs.pipecat.ai/api-reference/server/services/serializers/exotel)) |
+| **Salesforce Agentforce Voice** | [`integrations/salesforce-agentforce-voice`](integrations/salesforce-agentforce-voice/) | Python | Put a Salesforce Agentforce voice agent on an Exotel number, with human handoff and context ([setup guide](integrations/salesforce-agentforce-voice/docs/GUIDE.md)) |
 | **Dograh** | [`integrations/dograh`](integrations/dograh/) | Python | Drop Exotel telephony into [Dograh](https://github.com/dograh-hq/dograh) (platform wiring, not an AI vendor) |
 | **Agent recipes** | [`integrations/agents`](integrations/agents/) | Python | Mix-and-match S2S + STT/LLM/TTS stacks on AgentStream |
 
