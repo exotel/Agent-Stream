@@ -1,4 +1,4 @@
-# AFV Serializer
+# Salesforce Agentforce Voice for Exotel
 
 Connects an **Exotel** phone number to a **Salesforce Agentforce Voice** agent.
 
@@ -13,31 +13,33 @@ Caller ─PSTN─► Exotel flow ─► Voicebot applet ─wss─► AFV Seriali
 ```
 
 Verified end to end on a live Exotel number and a live Salesforce org (December 2026): greeting, multi-turn
-conversation and caller hangup at 24 kHz PCM16 and 8 kHz µ-law.
+conversation, barge-in, human handoff with context headers, and caller hangup at 24 kHz PCM16 and 8 kHz µ-law.
 
-## What you need
+## Start here
 
-| From | What |
-|---|---|
-| Salesforce | An org with Agentforce Voice; the partner WebSocket feature enabled by Salesforce; an **External Voice** channel whose Messaging Platform Key is your Exotel number in E.164 (e.g. `+918012345678`); an active voice agent routed from that channel; your **15-character Org ID** and **My Domain** |
-| Exotel | An account with an ExoPhone and App Bazaar (Voicebot and Passthru applets) |
-| You | A host Exotel can reach over HTTPS/WSS (a VM, container or tunnel), Python 3.11+ |
-
-Step-by-step setup: [`docs/SUPPORT_ARTICLE.md`](docs/SUPPORT_ARTICLE.md).
+**Full setup guide (Exotel account and KYC → Salesforce → bridge → call flow → test):
+[`docs/GUIDE.md`](docs/GUIDE.md).** No coding needed.
 
 ## Quick start
 
 ```sh
-uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt   # or: python -m venv .venv && .venv/bin/pip install -r requirements.txt
+git clone https://github.com/exotel/Agent-Stream.git
+cd Agent-Stream/integrations/salesforce-agentforce-voice
+./quickstart.sh
+```
 
-# 1. Signing key. Paste keys/afv.crt into the Salesforce channel's Public Key. Never share keys/afv.key.
+`quickstart.sh` installs dependencies, creates the signing key, asks for your Salesforce My Domain, Org ID,
+Exotel number and account SID, starts the bridge and a free HTTPS tunnel (`cloudflared`), and prints the
+certificate for Salesforce and the exact URLs for the Exotel flow. Use your own HTTPS host with
+`PUBLIC_URL=https://voice.yourcompany.com ./quickstart.sh`. Stop with `./quickstart.sh stop`.
+
+Manual setup instead:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 mkdir -p keys && openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
   -keyout keys/afv.key -out keys/afv.crt -subj "/CN=exotel-afv" && chmod 600 keys/afv.key
-
-# 2. Config
 cp .env.example .env && chmod 600 .env     # fill in AFV_URL, AFV_ORG_ID, AFV_TO_ADDRESS, ADMIN_TOKEN, ...
-
-# 3. Run
 .venv/bin/python afv_serializer.py
 ```
 
@@ -175,5 +177,5 @@ early DTMF, account checks, admin auth, `/sip-connect`, graceful shutdown, and E
 ## Files
 
 `afv_serializer.py` bridge and HTTP endpoints · `codec.py` audio · `observability.py` logs, metrics,
-dashboard · `outcome_store.py` memory/Redis outcomes · `mock_afv.py` fake Salesforce · `exotel_sim.py`
+dashboard · `outcome_store.py` memory/Redis outcomes · `quickstart.sh` one-command setup · `mock_afv.py` fake Salesforce · `exotel_sim.py`
 fake Exotel call · `run_local_test.sh`, `test_units.py` tests · `prometheus-alerts.yml` alerts.
