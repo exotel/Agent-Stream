@@ -207,6 +207,7 @@ Never send `keys/afv.key` or `.env`.
 ## For developers
 
 - Code, settings and endpoints: [`../README.md`](../README.md). All settings: [`../.env.example`](../.env.example).
+- Every event, message body and HTTP reply, with measured latency: [`PROTOCOL.md`](PROTOCOL.md).
 - Run without Salesforce or a phone: `./run_local_test.sh` (mock Salesforce + simulated Exotel calls).
 - Docker: `docker build -t afv-bridge . && docker run --env-file .env -v $PWD/keys:/app/keys:ro -p 8080:8080 afv-bridge`.
 - Scale: several instances behind a load balancer (health check `/ready`) with `OUTCOME_REDIS_URL` set.

@@ -80,6 +80,9 @@ class Config:
         self.allowed_accounts = {s.strip() for s in e("ALLOWED_EXOTEL_ACCOUNT_SIDS", "").split(",") if s.strip()}
         self.exotel_default_rate = int(e("EXOTEL_SAMPLE_RATE", "24000"))
         self.exotel_out_chunk_ms = int(e("EXOTEL_OUT_CHUNK_MS", "100"))
+        # Wait this long for more agent audio before padding and sending a short (<3200 B) tail. Lower = the
+        # end of each agent sentence reaches the caller sooner; keep it above Salesforce's frame gap.
+        self.exotel_tail_flush_ms = int(e("EXOTEL_TAIL_FLUSH_MS", "50"))
         self.start_timeout = float(e("EXOTEL_START_TIMEOUT_SECONDS", "10"))
         self.exotel_idle_timeout = float(e("EXOTEL_IDLE_TIMEOUT_SECONDS", "20"))
         self.prebuffer_seconds = float(e("CALLER_PREBUFFER_SECONDS", "3"))
@@ -271,14 +274,15 @@ class ExotelPlayer:
     multiples of 320 bytes, at least 3200 bytes; flushes the tail after a short idle.
     A lock keeps chunks in order when the idle flush and new audio race."""
 
-    IDLE_FLUSH_SECONDS = 0.2
+    MIN_CHUNK = 3200  # Exotel: at least 3200 bytes and a multiple of 320 per media message
 
-    def __init__(self, call: "Call", rate: int, chunk_ms: int):
+    def __init__(self, call: "Call", rate: int, chunk_ms: int, tail_flush_ms: int = 50):
         self.call = call
         self.bytes_per_ms = rate * 2 // 1000
         size = max(3200, self.bytes_per_ms * chunk_ms)
         self.chunk = -(-size // 320) * 320
-        self.min_tail = 3200
+        self.min_tail = self.MIN_CHUNK
+        self.idle_flush_seconds = max(tail_flush_ms, 5) / 1000
         self.buf = bytearray()
         self.idle_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
@@ -288,9 +292,15 @@ class ExotelPlayer:
     async def add(self, pcm: bytes) -> None:
         self.buf.extend(pcm)
         async with self.lock:
-            while len(self.buf) >= self.chunk:
-                data = bytes(self.buf[: self.chunk])
-                del self.buf[: self.chunk]
+            # Send every whole 320-byte block now, in ~chunk-sized pieces; a short remainder joins the last piece
+            # (still far under Exotel's 100 KB) so the end of a Salesforce frame is never held back. Only a tail
+            # under 3200 B with nothing before it, or the <320 B left-over, waits for the tail flush.
+            whole = len(self.buf) // 320 * 320
+            while whole >= self.MIN_CHUNK:
+                size = whole if whole < self.chunk + self.MIN_CHUNK else self.chunk
+                data = bytes(self.buf[:size])
+                del self.buf[:size]
+                whole -= size
                 await self._send(data)
         self._arm_idle_flush()
 
@@ -320,7 +330,7 @@ class ExotelPlayer:
 
     async def _idle_flush(self) -> None:
         try:
-            await asyncio.sleep(self.IDLE_FLUSH_SECONDS)
+            await asyncio.sleep(self.idle_flush_seconds)
             self.idle_task = None
             await self.flush()
         except asyncio.CancelledError:
@@ -587,7 +597,7 @@ class Call:
             self.set_outcome("error", None, "AUDIO_FORMAT_MISMATCH")
             self.metrics.inc("afv_exotel_rejected_total", reason="audio_format_mismatch")
             return False
-        self.player = ExotelPlayer(self, rate, self.cfg.exotel_out_chunk_ms)
+        self.player = ExotelPlayer(self, rate, self.cfg.exotel_out_chunk_ms, self.cfg.exotel_tail_flush_ms)
         if self.cfg.record_audio_dir:
             self.recorder = AudioRecorder(self.cfg.record_audio_dir, self.call_sid, rate)
         self.log.info("Exotel start: from=%s to=%s stream=%s rate=%s afv=%s custom=%s",
