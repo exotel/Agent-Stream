@@ -138,6 +138,38 @@ class ExotelWireTypes(unittest.TestCase):
             self.assertGreaterEqual(n, 3200)
 
 
+class PlayerLatency(unittest.TestCase):
+    def test_frame_end_sent_immediately_and_chunks_legal(self):
+        """A Salesforce frame is forwarded in full at once (no tail wait) and every piece is Exotel-legal."""
+        sent = []
+
+        class FakeCall:
+            stream_sid, stats, seq = "s1", {"agent_bytes_to_exotel": 0}, 0
+
+            def next_exo_seq(self):
+                self.seq += 1
+                return str(self.seq)
+
+            def on_agent_audio_out(self, data):
+                pass
+
+            async def exotel_send(self, msg):
+                sent.append(len(base64.b64decode(msg["media"]["payload"])))
+
+        async def go():
+            p = afv.ExotelPlayer(FakeCall(), 24000, 100, tail_flush_ms=50)
+            for n in (28742, 6400, 4960, 3520, 9920, 3200):
+                sent.clear()
+                await p.add(b"\x00" * n)
+                self.assertEqual(sum(sent), n // 320 * 320)          # all whole blocks out now
+                for size in sent:
+                    self.assertEqual(size % 320, 0)
+                    self.assertGreaterEqual(size, 3200)
+                    self.assertLessEqual(size, 100_000)
+                p.clear()
+        asyncio.run(go())
+
+
 class Codec(unittest.TestCase):
     def test_ulaw_roundtrip_close(self):
         pcm = b"".join(int(v).to_bytes(2, "little", signed=True) for v in (0, 100, -100, 8000, -8000, 32000))

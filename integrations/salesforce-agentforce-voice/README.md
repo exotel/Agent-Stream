@@ -17,6 +17,8 @@ conversation, barge-in, human handoff with context headers, and caller hangup at
 
 ## Start here
 
+How every event and message body is handled, with measured latency: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
 **Full setup guide (Exotel account and KYC → Salesforce → bridge → call flow → test):
 [`docs/GUIDE.md`](docs/GUIDE.md).** No coding needed.
 
