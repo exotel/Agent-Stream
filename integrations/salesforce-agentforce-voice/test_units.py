@@ -102,6 +102,32 @@ class HandoffHeaders(unittest.TestCase):
             self.assertRegex(n, r"^[A-Za-z0-9-]+$")
 
 
+class PassthruRouting(unittest.TestCase):
+    """Who gets the caller after the bot: 200 -> Connect applet (human), 302 -> Hangup."""
+
+    def test_routes(self):
+        r = afv.route_for
+        self.assertEqual(r({"result": "handoff", "status": "HANDOFF"}), (200, "handoff"))
+        self.assertEqual(r({"result": "ended", "status": "ENDED"}), (302, "ended"))
+        self.assertEqual(r({"result": "ended", "status": "TERMINATED"}), (302, "ended"))
+        self.assertEqual(r({"result": "caller_hangup"}), (302, "caller_hangup"))
+        for reason in ("AFV_HANDSHAKE_HTTP_401", "AFV_NO_INITIATE_RESPONSE", "REASON_INTERNAL_ERROR",
+                       "AFV_CLOSED_1011", "SETUP_TIMEOUT"):
+            self.assertEqual(r({"result": "error", "statusReason": reason}), (200, "bot_failure"), reason)
+            self.assertEqual(r({"result": "error", "statusReason": reason}, "hangup"), (302, "bot_failure"))
+        self.assertEqual(r({}), (200, "bot_failure"))  # bot never reached the bridge
+        self.assertEqual(r({}, "hangup"), (302, "bot_failure"))
+        for reason in afv.NO_FAILOVER_REASONS:  # rejected on purpose: never to a human
+            self.assertEqual(r({"result": "error", "statusReason": reason}), (302, "rejected"))
+
+    def test_failure_headers(self):
+        params = afv.build_handoff_params({"result": "error", "statusReason": "AFV_HANDSHAKE_HTTP_401"}, "CA9")
+        self.assertIn("X-AFV-Status=BOT_FAILED", params)
+        self.assertIn("X-AFV-Reason=AFV_HANDSHAKE_HTTP_401", params)
+        params = afv.build_handoff_params({"result": "handoff", "status": "HANDOFF"}, "CA9")
+        self.assertIn("X-AFV-Status=HANDOFF", params)
+
+
 class ExotelWireTypes(unittest.TestCase):
     """Exotel decodes bot frames into Go structs whose fields are all strings; a number ends the stream."""
 

@@ -9,7 +9,8 @@ record how each call ended so the next applet (Passthru) can route a handoff.
 HTTP endpoints on the same port:
   GET /health                  -> liveness: {"ok": true, "activeCalls": n, "draining": bool}
   GET /ready                   -> readiness for a load balancer: 200, or 503 when draining / full
-  GET /passthru?CallSid=<sid>  -> 200 if AFV handed off to a human, else 302 (called by Exotel)
+  GET /passthru?CallSid=<sid>  -> 200 = send to a human (AFV handoff, or bot failure when BOT_FAILURE_ACTION=human),
+                                  302 = hang up (agent ended, caller hung up, rejected call)  (called by Exotel)
   GET /outcome?CallSid=<sid>   -> JSON outcome of the AFV session for that call     (admin)
   GET /metrics                 -> Prometheus metrics                                  (admin)
   GET /calls                   -> active + recent calls (JSON)                        (admin)
@@ -129,6 +130,9 @@ class Config:
         self.handoff_record = e("HANDOFF_RECORD", "true").lower() == "true"
         self.handoff_max_ringing = int(e("HANDOFF_MAX_RINGING_SECONDS", "45"))
         self.handoff_whisper = e("HANDOFF_WHISPER", "false").lower() == "true"
+        # If Agentforce fails (handshake/initiate error, timeout, socket drop, or the bot never reached this
+        # bridge), "human" sends the caller to the Connect applet (Passthru 200); "hangup" ends the call (302).
+        self.bot_failure_action = e("BOT_FAILURE_ACTION", "human").lower()
         # Optional: POST every finished call's outcome (incl. Salesforce context) as JSON to your system.
         self.outcome_webhook_url = e("OUTCOME_WEBHOOK_URL", "")
         self.outcome_webhook_token = e("OUTCOME_WEBHOOK_TOKEN", "")
@@ -144,6 +148,8 @@ class Config:
         errors = []
         if not self.afv_url.startswith(("wss://", "ws://")):
             errors.append("AFV_URL must start with wss:// (ws:// only for the local mock)")
+        if self.bot_failure_action not in ("human", "hangup"):
+            errors.append("BOT_FAILURE_ACTION must be human or hangup")
         if not ORG_ID_RE.match(self.afv_org_id):
             errors.append("AFV_ORG_ID must be the 15-character Salesforce Org ID")
         if not self.afv_client_id:
@@ -232,8 +238,11 @@ HANDOFF_MAX_HEADERS, HANDOFF_MAX_HEADER_BYTES, HANDOFF_MAX_TOTAL_BYTES = 10, 800
 def build_handoff_params(outcome: dict, call_sid: str, prefix: str = "X-AFV-") -> str:
     """Exotel Connect custom_params ("k1=v1&k2=v2") carrying the Agentforce context to a SIP trunk.
     Values are URL-encoded (no raw & = CR LF); names are header-safe; Exotel limits are enforced."""
+    status = outcome.get("status")
+    if outcome.get("result") != "handoff" and status in (None, "", "Failure"):
+        status = "BOT_FAILED"  # the human agent sees why the bot did not handle the call
     items = [("CallSid", call_sid), ("Session", outcome.get("voiceSessionId")),
-             ("VoiceCallId", outcome.get("asaVoiceCallId")), ("Status", outcome.get("status")),
+             ("VoiceCallId", outcome.get("asaVoiceCallId")), ("Status", status),
              ("Reason", outcome.get("statusReason")), ("TraceId", outcome.get("traceId"))]
     for k, v in (outcome.get("callContextData") or {}).items():
         if k not in ("exotelCallSid", "exotelStreamSid"):  # our own echo; CallSid is already sent
@@ -250,6 +259,25 @@ def build_handoff_params(outcome: dict, call_sid: str, prefix: str = "X-AFV-") -
         out.append(pair)
         total += len(pair) + 1
     return "&".join(out)
+
+
+# Failures that must never reach a human: the call was rejected on purpose (wrong/unknown Exotel account).
+NO_FAILOVER_REASONS = {"EXOTEL_ACCOUNT_MISMATCH", "EXOTEL_ACCOUNT_NOT_ALLOWED"}
+
+
+def route_for(outcome: dict, bot_failure_action: str = "human") -> tuple[int, str]:
+    """Passthru decision: (HTTP code, route label). 200 -> Connect applet (human), 302 -> Hangup."""
+    result = outcome.get("result")
+    if result == "handoff":
+        return 200, "handoff"
+    if result in ("ended", "caller_hangup"):
+        return 302, result
+    if result == "error" and outcome.get("statusReason") in NO_FAILOVER_REASONS:
+        return 302, "rejected"
+    # error, still active past the wait, or no record at all (the bot never reached this bridge)
+    if bot_failure_action == "human":
+        return 200, "bot_failure"
+    return 302, "bot_failure"
 
 
 def parse_frame(raw) -> dict:
@@ -1093,6 +1121,8 @@ class Serializer:
         (voiceSessionId, VoiceCall id, reason, callContextData) as custom SIP headers on trunk calls."""
         sid = safe_id(qs.get("CallSid"), "")
         outcome = await self._await_outcome(sid)
+        if not outcome:
+            outcome = {"result": "error", "statusReason": "NO_BOT_SESSION"}  # bot never reached this bridge
         # ?trunk=<sid> on the Connect applet URL overrides HANDOFF_TRUNK_SID (one serializer, many flows/trunks).
         trunk = qs.get("trunk", "").removeprefix("sip:")
         trunk = trunk if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", trunk) else self.cfg.handoff_trunk_sid
@@ -1114,27 +1144,22 @@ class Serializer:
             reply["start_call_playback"] = {"playback_to": "callee", "type": "text",
                                             "value": "Call transferred from the virtual agent."}
         self.metrics.inc("afv_handoff_connect_total", result=outcome.get("result") or "unknown")
-        log.info("[%s] /connect -> %s, context=%s, headers=%d B", sid or "no-CallSid", destination,
-                 "yes" if outcome else "none (unknown CallSid)", len(reply.get("custom_params", "")))
+        log.info("[%s] /connect -> %s, result=%s reason=%s, headers=%d B", sid or "no-CallSid", destination,
+                 outcome.get("result"), outcome.get("statusReason"), len(reply.get("custom_params", "")))
         return self._json(conn, 200, reply)
 
     async def _passthru(self, conn, sid: str):
         t0 = time.monotonic()
-        outcome = await self.store.get(sid) if sid else None
-        # The bridge may still be closing the call when Exotel asks: wait briefly for the final result.
-        while sid and (not outcome or outcome.get("result") == "active") and \
-                time.monotonic() - t0 < self.cfg.passthru_wait:
-            await asyncio.sleep(0.1)
-            outcome = await self.store.get(sid)
-        outcome = outcome or {}
-        code = 200 if outcome.get("result") == "handoff" else 302
+        outcome = await self._await_outcome(sid)
+        code, route = route_for(outcome, self.cfg.bot_failure_action)
         self.metrics.inc("afv_passthru_total", code=str(code), result=outcome.get("result") or "unknown")
-        log.info("[%s] Passthru from Exotel -> HTTP %d (result=%s reason=%s, %dms)", sid or "no-CallSid", code,
-                 outcome.get("result", "unknown"), outcome.get("statusReason"), (time.monotonic() - t0) * 1000)
+        log.info("[%s] Passthru from Exotel -> HTTP %d route=%s (result=%s reason=%s, %dms)", sid or "no-CallSid",
+                 code, route, outcome.get("result", "unknown"), outcome.get("statusReason"),
+                 (time.monotonic() - t0) * 1000)
         if not outcome:
-            log.warning("[%s] Passthru for unknown CallSid (not handled here, expired, or other instance "
-                        "without OUTCOME_REDIS_URL)", sid or "no-CallSid")
-        return self._reply(conn, code, "handoff\n" if code == 200 else f"{outcome.get('result', 'unknown')}\n")
+            log.warning("[%s] Passthru for unknown CallSid: the Voicebot never reached this bridge (down, wrong "
+                        "URL, expired, or another instance without OUTCOME_REDIS_URL)", sid or "no-CallSid")
+        return self._reply(conn, code, f"{route}\n")
 
     def refresh_gauges(self) -> None:
         self.metrics.set("afv_active_calls", self.active)

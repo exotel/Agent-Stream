@@ -8,6 +8,7 @@ conversation context.
 Caller ──► Exotel number ──► Voicebot applet ──► Bridge (this project) ──► Salesforce Agentforce Voice agent
                                     │
                                     └─► Passthru ──► 200: Connect applet ──► your human agents (number or SIP trunk + context)
+                                                 │     (agent escalated, or bot failed)
                                                  └─► 302: Hangup
 ```
 
@@ -148,9 +149,11 @@ then prints everything you need:
 
 1. Drag in **Voicebot**. URL = the **Voicebot applet URL** printed in Part C. Sample rate = **24000**.
 2. After it, **Passthru**. URL = the **Passthru applet URL**.
-   - **If 200** (agent escalated) → **Connect** applet → choose **Dynamic URL** → paste the **Connect** URL
+   - **If 200** (agent escalated, or the bot failed — see `BOT_FAILURE_ACTION`) → **Connect** applet → choose **Dynamic URL** → paste the **Connect** URL
      in both Primary and Fallback. It dials your trunk (or set `HANDOFF_NUMBERS` in `.env` to dial numbers).
    - **If 302** (agent finished or caller hung up) → **Hangup**.
+   - If Agentforce is down or errors, the caller still reaches a human by default (`BOT_FAILURE_ACTION=human`);
+     the human sees `X-AFV-Status=BOT_FAILED` and `X-AFV-Reason` in the SIP headers. Set `hangup` to end those calls instead.
 3. **Save** the flow. Go to **ExoPhones**, open your number, and set its flow to this one.
 
 ## Part E — Test

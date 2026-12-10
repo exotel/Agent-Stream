@@ -68,7 +68,7 @@ Salesforce answers `101 Switching Protocols`, or `401` (auth / certificate / cha
 ```
 
 On `Failure` (`REASON_INVALID_REQUEST`, `REASON_CHANNEL_NOT_FOUND`, …) the bridge records the reason, closes
-both sockets and Passthru returns 302. No answer within `AFV_INITIATE_TIMEOUT_SECONDS` → `AFV_NO_INITIATE_RESPONSE`.
+both sockets and Passthru sends the caller to a human (200, `BOT_FAILURE_ACTION=human`, default) or hangs up (302). No answer within `AFV_INITIATE_TIMEOUT_SECONDS` → `AFV_NO_INITIATE_RESPONSE`.
 
 ### 1.5 Bridge → Salesforce: `connected`, `start`
 
@@ -160,7 +160,8 @@ becomes
 | Caller hangs up | Exotel `{"event": "stop", "stop": {"reason": "callended"}}` | Salesforce `{"event": "stop"}`, close both | Passthru → **302** → Hangup |
 | Agent finishes | Salesforce `disconnect` `ENDED` | Lets the last words play (end mark, ≤ 8 s), closes Exotel socket | Passthru → **302** → Hangup |
 | **Agent escalates** | Salesforce `disconnect` `HANDOFF` / `REASON_CALL_ESCALATED` | Same, outcome `handoff` | Passthru → **200** → Connect → `/connect` |
-| Error | 401/404, `initiate` failure, socket drop, no audio for 20 s | Records `statusReason`, closes both | Passthru → **302** |
+| Bot failure | 401/404/5xx, `initiate` failure or timeout, Salesforce socket drop, Voicebot never reached the bridge | Records `statusReason`, closes both | `BOT_FAILURE_ACTION=human` (default): Passthru → **200** → Connect, headers `X-AFV-Status=BOT_FAILED`, `X-AFV-Reason=<why>`. `hangup`: **302** |
+| Rejected call | Wrong or not-allowed Exotel account | Closes the socket | Passthru → **302** always |
 
 Salesforce `disconnect` body:
 
@@ -174,7 +175,14 @@ Salesforce `disconnect` body:
 
 ### 4.1 Passthru: `GET /passthru?CallSid=…` (Exotel adds its call details)
 
-Response: **200** `handoff` if the agent escalated, otherwise **302**. Exotel reads only the status code. The
+| Outcome | Reply | Body |
+|---|---|---|
+| Agent escalated (`HANDOFF`) | **200** | `handoff` |
+| Agent ended (`ENDED` / `TERMINATED`), caller hung up | **302** | `ended` / `caller_hangup` |
+| Bot failure (incl. no record of the call) | **200** if `BOT_FAILURE_ACTION=human` (default), else **302** | `bot_failure` |
+| Rejected Exotel account | **302** | `rejected` |
+
+Exotel reads only the status code. The
 bridge waits up to `PASSTHRU_WAIT_SECONDS` (2 s) if the call is still closing.
 
 ### 4.2 Connect applet Dynamic URL: `GET /connect?CallSid=…[&trunk=<sid>]`

@@ -80,6 +80,10 @@ PYEOF
 curl -s "localhost:$TP/connect?CallSid=$HSID&trunk=bad%20id%22" | grep -q '"trunk": "trhuman1"' || fail "/connect bad ?trunk= not ignored"
 grep -q '"result": "handoff"' logs/test/webhook.jsonl || fail "outcome webhook not delivered"
 
+echo "=== bot failure: bot never reached the bridge -> human (BOT_FAILURE_ACTION=human) ==="
+[ "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$TP/passthru?CallSid=nobotcall1")" = 200 ] || fail "bot failure passthru not 200"
+curl -s "localhost:$TP/connect?CallSid=nobotcall1" | grep -q 'X-AFV-Status=BOT_FAILED&X-AFV-Reason=NO_BOT_SESSION' || fail "bot failure /connect headers"
+
 echo "=== admin auth, readiness ==="
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:$TP/calls)" = 401 ] || fail "/calls without token not 401"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" localhost:$TP/calls)" = 200 ] || fail "/calls with token not 200"

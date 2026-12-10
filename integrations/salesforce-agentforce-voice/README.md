@@ -120,7 +120,7 @@ arrives (Exotel's custom-header limit is documented as 800 bytes; the UUI is abo
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `wss://…/exotel`, `wss://…/<account_sid>/exotel` | none (account allow-list) | Exotel Voicebot applet |
-| `GET /passthru?CallSid=` | none | Exotel Passthru applet: 200 if the agent escalated, else 302 |
+| `GET /passthru?CallSid=` | none | Exotel Passthru applet: 200 if the agent escalated or the bot failed (`BOT_FAILURE_ACTION=human`), else 302 |
 | `GET /connect` | none | Exotel Connect Dynamic URL for the human handoff (trunk/numbers + context headers) |
 | `GET /sip-connect` | none | Exotel Connect Dynamic URL (SIP path) |
 | `GET /health`, `GET /ready` | none | Liveness; readiness (503 while draining or full: use for the load balancer) |
